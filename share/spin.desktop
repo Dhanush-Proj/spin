@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Spin
+Name[da]=Spin
+Name[ar]=Spin
+Comment=Play audiobooks and music with a spinning vinyl disc
+Comment[da]=Afspil lydbøger og musik med en roterende vinylplade
+Comment[ar]=تشغيل الكتب الصوتية والموسيقى بأسطوانة فينيل دوّارة
+Exec=spin %F
+Icon=spin
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+MimeType=audio/mpeg;audio/flac;audio/ogg;audio/opus;audio/mp4;audio/x-m4a;audio/x-m4b;audio/aac;audio/wav;audio/x-wav;audio/x-aiff;audio/x-ms-wma;audio/x-ape;audio/x-wavpack;audio/x-matroska;audio/webm;audio/ac3;audio/vnd.dts;
+StartupWMClass=spin
