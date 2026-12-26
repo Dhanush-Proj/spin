@@ -2,7 +2,6 @@
 
 ![Spin playing an audiobook in the hardcover book layout on KDE Plasma](docs/screenshot-audiobook.png)
 
-![Spin playing an audiobook with a spinning vinyl disc](docs/screenshot.png)
 
 A minimal desktop player for audiobooks and music with a spinning vinyl disc for music and a cover-matched hardcover book layout for audiobooks. Built with C++ and Qt Quick for KDE Plasma following the KDE HIG, with live color scheme, accent color, and language integration.
 
