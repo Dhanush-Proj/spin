@@ -1,0 +1,182 @@
+#!/bin/bash
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+build_dir="$root/build"
+appdir="$build_dir/AppDir"
+tools_dir="$build_dir/appimage-tools"
+out_dir="$root/dist"
+arch="$(uname -m)"
+
+if [[ "$arch" != "x86_64" && "$arch" != "aarch64" ]]; then
+  echo "Unsupported architecture: $arch" >&2
+  exit 1
+fi
+
+mkdir -p "$tools_dir" "$out_dir"
+
+# Build latest binary
+"$root/bin/build"
+
+# Stage clean AppDir
+rm -rf "$appdir"
+cmake --install "$build_dir" --prefix "$appdir/usr"
+
+# Generate 256x256 PNG icon so appimagetool creates a valid .DirIcon
+if command -v magick >/dev/null 2>&1; then
+  mkdir -p "$appdir/usr/share/icons/hicolor/256x256/apps"
+  magick -background none "$appdir/usr/share/icons/hicolor/scalable/apps/spin.svg" \
+    -resize 256x256 "$appdir/usr/share/icons/hicolor/256x256/apps/spin.png"
+  cp "$appdir/usr/share/icons/hicolor/256x256/apps/spin.png" "$appdir/spin.png"
+fi
+
+# Locate or fetch linuxdeploy, linuxdeploy-plugin-qt, and the type2 runtime
+linuxdeploy_bin="$(command -v linuxdeploy || true)"
+if [[ -z "$linuxdeploy_bin" ]]; then
+  linuxdeploy_bin="$tools_dir/linuxdeploy-${arch}.AppImage"
+  if [[ ! -x "$linuxdeploy_bin" ]]; then
+    echo "Downloading linuxdeploy (${arch})..."
+    curl -fsSL -o "$linuxdeploy_bin" \
+      "https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-${arch}.AppImage"
+    chmod +x "$linuxdeploy_bin"
+  fi
+fi
+
+qt_plugin_bin="$(command -v linuxdeploy-plugin-qt || true)"
+if [[ -z "$qt_plugin_bin" ]]; then
+  qt_plugin_bin="$tools_dir/linuxdeploy-plugin-qt-${arch}.AppImage"
+  if [[ ! -x "$qt_plugin_bin" ]]; then
+    echo "Downloading linuxdeploy-plugin-qt (${arch})..."
+    curl -fsSL -o "$qt_plugin_bin" \
+      "https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-${arch}.AppImage"
+    chmod +x "$qt_plugin_bin"
+  fi
+fi
+
+runtime_bin="$tools_dir/runtime-${arch}"
+if [[ ! -f "$runtime_bin" ]]; then
+  echo "Downloading AppImage runtime (${arch})..."
+  curl -fsSL -o "$runtime_bin" \
+    "https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-${arch}"
+fi
+
+# Find qmake6 for linuxdeploy-plugin-qt
+qmake_bin="$(command -v qmake6 || command -v qmake-qt6 || true)"
+if [[ -z "$qmake_bin" && -x /usr/lib64/qt6/bin/qmake6 ]]; then
+  qmake_bin="/usr/lib64/qt6/bin/qmake6"
+fi
+if [[ -z "$qmake_bin" ]]; then
+  echo "qmake6 not found; install Qt 6 development tools." >&2
+  exit 1
+fi
+
+qt_plugins_dir="$("$qmake_bin" -query QT_INSTALL_PLUGINS)"
+qt_qml_dir="$("$qmake_bin" -query QT_INSTALL_QML)"
+
+# Ensure linuxdeploy discovers the qt plugin next to itself or on PATH
+if [[ "$qt_plugin_bin" == "$tools_dir/"* && ! -e "$tools_dir/linuxdeploy-plugin-qt" ]]; then
+  ln -sf "$qt_plugin_bin" "$tools_dir/linuxdeploy-plugin-qt"
+fi
+
+# Copy KDE Quick Controls style (org.kde.desktop) and its QML deps before running
+# linuxdeploy so their shared libraries are resolved automatically.
+# qmlimportscanner misses org.kde.desktop because it is set in C++ via QQuickStyle::setStyle().
+mkdir -p "$appdir/usr/qml/org/kde"
+for mod in desktop qqc2desktopstyle kirigami sonnet coreaddons ki18n kitemmodels; do
+  if [[ -d "$qt_qml_dir/org/kde/$mod" ]]; then
+    cp -a "$qt_qml_dir/org/kde/$mod" "$appdir/usr/qml/org/kde/"
+  fi
+done
+
+# Explicitly copy Wayland + offscreen platform plugins & Breeze style plugin
+# (linuxdeploy-plugin-qt only bundles xcb by default).
+mkdir -p "$appdir/usr/plugins/platforms" \
+         "$appdir/usr/plugins/wayland-graphics-integration-client" \
+         "$appdir/usr/plugins/wayland-shell-integration" \
+         "$appdir/usr/plugins/wayland-decoration-client" \
+         "$appdir/usr/plugins/styles"
+for plat in libqwayland.so libqxcb.so libqoffscreen.so; do
+  [[ -f "$qt_plugins_dir/platforms/$plat" ]] && cp -a "$qt_plugins_dir/platforms/$plat" "$appdir/usr/plugins/platforms/"
+done
+cp -a "$qt_plugins_dir/wayland-graphics-integration-client/"*.so "$appdir/usr/plugins/wayland-graphics-integration-client/" 2>/dev/null || true
+cp -a "$qt_plugins_dir/wayland-shell-integration/"*.so "$appdir/usr/plugins/wayland-shell-integration/" 2>/dev/null || true
+cp -a "$qt_plugins_dir/wayland-decoration-client/"*.so "$appdir/usr/plugins/wayland-decoration-client/" 2>/dev/null || true
+cp -a "$qt_plugins_dir/styles/"*breeze*.so "$appdir/usr/plugins/styles/" 2>/dev/null || true
+
+# Copy kf6/kirigami platform plugins if installed (for KDE theme integration inside org.kde.desktop)
+if [[ -d "$qt_plugins_dir/kf6/kirigami" ]]; then
+  mkdir -p "$appdir/usr/plugins/kf6"
+  cp -a "$qt_plugins_dir/kf6/kirigami" "$appdir/usr/plugins/kf6/"
+fi
+
+# Collect extra executables (ffmpeg/ffprobe) and libraries from manually copied plugins/QML
+extra_args=()
+for tool in ffmpeg ffprobe; do
+  if p="$(command -v "$tool" || true)"; then
+    extra_args+=(--executable="$p")
+  fi
+done
+
+# Deploy libs for manually copied QML/plugin .so files via linuxdeploy
+while IFS= read -r -d '' so; do
+  extra_args+=(--library="$so")
+done < <(find "$appdir/usr/qml/org/kde" "$appdir/usr/plugins/platforms" \
+              "$appdir/usr/plugins/wayland-graphics-integration-client" \
+              "$appdir/usr/plugins/wayland-shell-integration" \
+              "$appdir/usr/plugins/wayland-decoration-client" \
+              "$appdir/usr/plugins/styles" \
+              "$appdir/usr/plugins/kf6" \
+              -name '*.so' -print0 2>/dev/null || true)
+
+# Provide a clean AppRun wrapper so bundled Qt plugins, QML imports, and ffmpeg/ffprobe are always found
+cat > "$appdir/AppRun" <<'EOF'
+#!/bin/sh
+HERE="$(dirname "$(readlink -f "$0")")"
+export PATH="$HERE/usr/bin:$PATH"
+export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export QT_PLUGIN_PATH="$HERE/usr/plugins${QT_PLUGIN_PATH:+:$QT_PLUGIN_PATH}"
+export QML2_IMPORT_PATH="$HERE/usr/qml${QML2_IMPORT_PATH:+:$QML2_IMPORT_PATH}"
+export QML_IMPORT_PATH="$HERE/usr/qml${QML_IMPORT_PATH:+:$QML_IMPORT_PATH}"
+exec "$HERE/usr/bin/spin" "$@"
+EOF
+chmod +x "$appdir/AppRun"
+
+export PATH="$tools_dir:$PATH"
+export QMAKE="$qmake_bin"
+export QML_SOURCES_PATHS="$root/src"
+export EXTRA_QT_PLUGINS="multimedia;svg;imageformats;iconengines;platformthemes"
+export LDAI_OUTPUT="$out_dir/Spin-${arch}.AppImage"
+export LDAI_RUNTIME_FILE="$runtime_bin"
+export APPIMAGE_EXTRACT_AND_RUN=1
+# Fedora 45 libraries use .relr.dyn sections unsupported by linuxdeploy's bundled strip.
+export NO_STRIP=1
+
+# Step 1: deploy dependencies & Qt plugins (without creating the AppImage yet so AppRun is preserved)
+"$linuxdeploy_bin" \
+  --appimage-extract-and-run \
+  --appdir "$appdir" \
+  --desktop-file "$appdir/usr/share/applications/spin.desktop" \
+  --icon-file "$appdir/usr/share/icons/hicolor/scalable/apps/spin.svg" \
+  --plugin qt \
+  "${extra_args[@]}"
+
+# Restore custom AppRun in case linuxdeploy replaced it with a symlink
+cat > "$appdir/AppRun" <<'EOF'
+#!/bin/sh
+HERE="$(dirname "$(readlink -f "$0")")"
+export PATH="$HERE/usr/bin:$PATH"
+export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export QT_PLUGIN_PATH="$HERE/usr/plugins${QT_PLUGIN_PATH:+:$QT_PLUGIN_PATH}"
+export QML2_IMPORT_PATH="$HERE/usr/qml${QML2_IMPORT_PATH:+:$QML2_IMPORT_PATH}"
+export QML_IMPORT_PATH="$HERE/usr/qml${QML_IMPORT_PATH:+:$QML_IMPORT_PATH}"
+exec "$HERE/usr/bin/spin" "$@"
+EOF
+chmod +x "$appdir/AppRun"
+
+# Step 2: package final AppImage
+"$linuxdeploy_bin" \
+  --appimage-extract-and-run \
+  --appdir "$appdir" \
+  --output appimage
+
+echo "AppImage created: $LDAI_OUTPUT"
