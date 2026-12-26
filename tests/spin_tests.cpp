@@ -1,9 +1,8 @@
 #include <QDir>
 #include <QFile>
+#include <QImage>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QLocalServer>
-#include <QLocalSocket>
 #include <QProcess>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -25,11 +24,6 @@ namespace {
 bool write(const QString &path, const QByteArray &contents) {
     QFile file(path);
     return file.open(QIODevice::WriteOnly) && file.write(contents) == contents.size();
-}
-
-int lines(const QString &path) {
-    QFile file(path);
-    return file.open(QIODevice::ReadOnly) ? file.readAll().count('\n') : 0;
 }
 
 class FakeFilePicker : public FilePicker {
@@ -56,15 +50,6 @@ QQuickItem *item(QQuickItem *from, const QString &name) {
             return found;
     }
     return nullptr;
-}
-
-// A hyprctl that answers with response.json beside it and counts its calls.
-QString fakeHyprctl(const QString &directory) {
-    const QString command = directory + "/hyprctl";
-    write(command, "#!/bin/bash\necho >> '" + directory.toUtf8() + "/calls'\ncat '" + directory.toUtf8()
-                       + "/response.json'\n");
-    QFile::setPermissions(command, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
-    return command;
 }
 
 QJsonObject readCatalog(const QString &path) {
@@ -183,7 +168,7 @@ class SpinTests : public QObject {
     Q_OBJECT
 
 private slots:
-    void initTestCase() { QQuickStyle::setStyle("Material"); }
+    void initTestCase() { QQuickStyle::setStyle("Basic"); }
 
     void supportedFormatsAndNaturalFolderOrder() {
         QVERIFY(Backend::isSupportedAudioFile("/music/song.mp3"));
@@ -207,6 +192,28 @@ private slots:
         QVERIFY(files[1].endsWith("Chapter 2.mp3"));
         QVERIFY(files[2].endsWith("Chapter 10.mp3"));
         QCOMPARE(QFileInfo(Backend::findSidecarCover(files[0])).fileName(), QString("cover.jpg"));
+    }
+
+    void audiobookDetectionAndCoverColors() {
+        QVERIFY(Backend::isAudiobookTrack("/books/dune.m4b", "M4B", {}, 0, 0));
+        QVERIFY(Backend::isAudiobookTrack("/library/story.mp3", "MP3", "Audiobook", 120000, 0));
+        QVERIFY(Backend::isAudiobookTrack("/library/story.mp3", "MP3", {}, 120000, 3));
+        QVERIFY(Backend::isAudiobookTrack("/home/user/Audiobooks/tale.mp3", "MP3", {}, 120000, 0));
+        QVERIFY(Backend::isAudiobookTrack("/library/long.opus", "OPUS", {}, 50LL * 60LL * 1000LL, 0));
+        QVERIFY(!Backend::isAudiobookTrack("/music/song.mp3", "MP3", "Indie Rock", 210000, 0));
+
+        QTemporaryDir dir;
+        const QString cover = dir.filePath("cover.png");
+        QImage img(16, 16, QImage::Format_ARGB32);
+        img.fill(QColor(210, 80, 40));
+        QVERIFY(img.save(cover));
+
+        const auto colors = Backend::extractCoverColors(cover);
+        QVERIFY(colors.valid);
+        QVERIFY(colors.accent.isValid());
+        QVERIFY(colors.backdrop.isValid());
+        QVERIFY(colors.accent.red() > colors.accent.blue());
+        QVERIFY(!Backend::extractCoverColors(dir.filePath("missing.png")).valid);
     }
 
     void parseProbeJsonReadsMetadataCoverAndChapters() {
@@ -237,6 +244,24 @@ private slots:
         QCOMPARE(result.durationMs, 125500LL);
         QVERIFY(result.hasEmbeddedCover);
         QCOMPARE(result.chapters.size(), 2);
+        QVERIFY(Backend::isAudiobookTrack("/books/hobbit.m4b", result.format, result.genre,
+                                          result.durationMs, result.chapters.size()));
+
+        // Out-of-order chapters are sorted chronologically by startMs.
+        const QByteArray unsorted = R"({
+            "streams": [ { "codec_type": "audio" } ],
+            "format": { "duration": "180.0" },
+            "chapters": [
+                { "start_time": "120.0", "end_time": "180.0", "tags": { "title": "Ch 3" } },
+                { "start_time": "0.0", "end_time": "60.0", "tags": { "title": "Ch 1" } },
+                { "start_time": "60.0", "end_time": "120.0", "tags": { "title": "Ch 2" } }
+            ]
+        })";
+        const auto sorted = Backend::parseProbeJson(unsorted, "/books/sorted.m4b");
+        QCOMPARE(sorted.chapters.size(), 3);
+        QCOMPARE(sorted.chapters[0].title, QString("Ch 1"));
+        QCOMPARE(sorted.chapters[1].title, QString("Ch 2"));
+        QCOMPARE(sorted.chapters[2].title, QString("Ch 3"));
         QCOMPARE(result.chapters[0].title, QString("An Unexpected Party"));
         QCOMPARE(result.chapters[0].startMs, 0LL);
         QCOMPARE(result.chapters[1].title, QString("Chapter 2"));
@@ -331,6 +356,9 @@ private slots:
             first.setVolume(0.65);
             first.cycleRepeat();
             first.toggleShuffle();
+            first.setLayoutMode(Backend::LayoutBook);
+            first.setMatchCoverColors(false);
+            first.setRememberPosition(false);
             first.saveState();
         }
 
@@ -338,12 +366,56 @@ private slots:
         Backend second(stateFile, &picker, false, dir.filePath("covers"));
         QCOMPARE(second.trackCount(), 1);
         QCOMPARE(second.currentPath(), QFileInfo(book).absoluteFilePath());
-        QCOMPARE(second.positionMs(), 42000LL);
+        QCOMPARE(second.positionMs(), 0LL);
         QCOMPARE(second.savedPositionFor(QFileInfo(book).absoluteFilePath()), 42000LL);
         QCOMPARE(second.speed(), 1.5);
         QCOMPARE(second.volume(), 0.65);
         QCOMPARE(second.repeatMode(), static_cast<int>(Backend::RepeatAll));
         QVERIFY(second.shuffle());
+        QCOMPARE(second.layoutMode(), static_cast<int>(Backend::LayoutBook));
+        QVERIFY(!second.matchCoverColors());
+        QVERIFY(!second.rememberPosition());
+    }
+
+    void openingNewFolderClearsShelfAndTracksRecents() {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("folderA"));
+        QVERIFY(QDir(dir.path()).mkpath("folderB"));
+        const QString bookA = dir.filePath("folderA/alpha.m4b");
+        const QString bookB = dir.filePath("folderB/beta.m4b");
+        QVERIFY(write(bookA, "a"));
+        QVERIFY(write(bookB, "b"));
+
+        const QString stateFile = dir.filePath("state.json");
+        {
+            FakeFilePicker picker;
+            Backend backend(stateFile, &picker, false, dir.filePath("covers"));
+            backend.openPaths({dir.filePath("folderA")}, false);
+            QCOMPARE(backend.trackCount(), 1);
+            QCOMPARE(backend.audiobookCount(), 1);
+            backend.seekTo(12345);
+
+            // Opening folderB clears folderA from the shelf while preserving resume positions.
+            backend.openPaths({dir.filePath("folderB")}, false);
+            QCOMPARE(backend.trackCount(), 1);
+            QCOMPARE(backend.currentPath(), QFileInfo(bookB).absoluteFilePath());
+            QCOMPARE(backend.savedPositionFor(QFileInfo(bookA).absoluteFilePath()), 12345LL);
+            QCOMPARE(backend.recentFolders().size(), 2);
+            QCOMPARE(backend.recentFolders().first(), QFileInfo(dir.filePath("folderB")).absoluteFilePath());
+
+            backend.openPaths({bookA}, false);
+            QVERIFY(backend.recentFiles().contains(QFileInfo(bookA).absoluteFilePath()));
+            backend.saveState();
+        }
+
+        FakeFilePicker picker;
+        Backend reloaded(stateFile, &picker, false, dir.filePath("covers"));
+        QCOMPARE(reloaded.recentFolders().size(), 2);
+        QCOMPARE(reloaded.recentFiles().size(), 1);
+        reloaded.clearRecentFiles();
+        reloaded.clearRecentFolders();
+        QVERIFY(reloaded.recentFiles().isEmpty());
+        QVERIFY(reloaded.recentFolders().isEmpty());
     }
 
     void backendProbesRealAudioMetadata() {
@@ -372,85 +444,83 @@ private slots:
 
     void themeFallsBack() {
         QTemporaryDir dir;
-        Theme theme(dir.path());
-        QCOMPARE(theme.accent(), QColor("#FFD60A"));
+        Theme theme(dir.filePath("kdeglobals"));
+        QCOMPARE(theme.accent(), QColor("#3daee9"));
         QCOMPARE(theme.accentForeground(), QColor("black"));
         QVERIFY(!theme.light());
-        QCOMPARE(theme.radius(), 0);
+        QCOMPARE(theme.radius(), 4);
     }
 
     void themeReadsThePalette() {
         QTemporaryDir dir;
-        QVERIFY(QDir(dir.path()).mkpath("theme"));
-        QVERIFY(write(dir.path() + "/theme/colors.toml", "mode = \"light\"\n"
-                                                         "theme_type = \"dark\"\n"
-                                                         "accent = \"#112233\"\n"
-                                                         "bg = #fafafa # paper\n"
-                                                         "foreground = '#202020'\n"
-                                                         "color1 = \"#aa0000\"\n"));
+        const QString config = dir.filePath("kdeglobals");
+        QVERIFY(write(config, "[General]\n"
+                              "AccentColor=17,34,51\n\n"
+                              "[Colors:Window]\n"
+                              "BackgroundNormal=250,250,250\n"
+                              "BackgroundAlternate=232,234,237\n"
+                              "ForegroundNormal=32,32,32\n"
+                              "ForegroundInactive=110,115,120\n"
+                              "ForegroundNegative=170,0,0\n"));
 
-        Theme theme(dir.path());
+        Theme theme(config);
         QCOMPARE(theme.accent(), QColor("#112233"));
         QCOMPARE(theme.accentForeground(), QColor("white"));
         QCOMPARE(theme.background(), QColor("#fafafa"));
         QCOMPARE(theme.foreground(), QColor("#202020"));
+        QCOMPARE(theme.colors().value("selection").value<QColor>(), QColor(232, 234, 237));
+        QCOMPARE(theme.colors().value("muted").value<QColor>(), QColor(110, 115, 120));
         QCOMPARE(theme.colors().value("red").value<QColor>(), QColor("#aa0000"));
         QVERIFY(theme.light());
     }
 
-    void themeAsksHyprlandAgainOnlyWhenItReloads() {
-        QTemporaryDir dir, hypr;
-        const QString command = fakeHyprctl(hypr.path());
-        QVERIFY(write(hypr.filePath("response.json"), "{\"int\":4}"));
-        QLocalServer events;
-        QVERIFY(events.listen(hypr.filePath("events.sock")));
+    void themeFallsBackToSelectionColorForAccent() {
+        QTemporaryDir dir;
+        const QString config = dir.filePath("kdeglobals");
+        QVERIFY(write(config, "[Colors:Selection]\n"
+                              "BackgroundNormal=233,84,32\n\n"
+                              "[Colors:Window]\n"
+                              "BackgroundNormal=35,38,41\n"));
 
-        Theme theme(dir.path(), nullptr, command, events.fullServerName());
-        QTRY_VERIFY(events.hasPendingConnections());
-        QLocalSocket *hyprland = events.nextPendingConnection();
-        QTRY_COMPARE(lines(hypr.filePath("calls")), 2);
-        QTRY_COMPARE(theme.radius(), 4);
-
-        QVERIFY(write(hypr.filePath("response.json"), "{\"int\":10}"));
-        QTest::qWait(300);
-        QCOMPARE(lines(hypr.filePath("calls")), 2);
-        hyprland->write("activewindow>>kitty,~\nconfigrel");
-        hyprland->flush();
-        QTest::qWait(100);
-        QCOMPARE(lines(hypr.filePath("calls")), 2);
-        hyprland->write("oaded>>\n");
-        QTRY_COMPARE(theme.radius(), 10);
-        QCOMPARE(lines(hypr.filePath("calls")), 3);
+        Theme theme(config);
+        QCOMPARE(theme.accent(), QColor(233, 84, 32));
+        QVERIFY(!theme.light());
     }
 
-    void themeReachesHyprlandOnceItListens() {
-        QTemporaryDir dir, hypr;
-        const QString command = fakeHyprctl(hypr.path());
-        QVERIFY(write(hypr.filePath("response.json"), "{\"int\":4}"));
-        Theme theme(dir.path(), nullptr, command, hypr.filePath("events.sock"));
-        QTRY_COMPARE(theme.radius(), 4);
+    void themeReloadsWhenKdeglobalsChanges() {
+        QTemporaryDir dir;
+        const QString config = dir.filePath("kdeglobals");
+        QVERIFY(write(config, "[General]\n"
+                              "AccentColor=61,174,233\n\n"
+                              "[Colors:Window]\n"
+                              "BackgroundNormal=35,38,41\n"));
 
-        QVERIFY(write(hypr.filePath("response.json"), "{\"int\":8}"));
-        QLocalServer events;
-        QVERIFY(events.listen(hypr.filePath("events.sock")));
-        QTRY_VERIFY_WITH_TIMEOUT(events.hasPendingConnections(), 5000);
-        QTRY_COMPARE(theme.radius(), 8);
+        Theme theme(config);
+        QCOMPARE(theme.accent(), QColor("#3daee9"));
+        QVERIFY(!theme.light());
+
+        QVERIFY(write(config, "[General]\n"
+                              "AccentColor=17,34,51\n\n"
+                              "[Colors:Window]\n"
+                              "BackgroundNormal=250,250,250\n"));
+        QTRY_COMPARE(theme.accent(), QColor("#112233"));
+        QVERIFY(theme.light());
     }
 
     void translatorFallsBackToEnglish() {
         QTemporaryDir dir;
-        Translator translator(dir.path() + "/language", dir.path());
+        Translator translator(dir.path() + "/plasma-localerc", dir.path());
         QCOMPARE(translator.language(), QString("en"));
         QVERIFY(translator.translate("Main", "Save").isNull());
     }
 
     void translatorFollowsTheLanguageFile() {
         QTemporaryDir dir;
-        QVERIFY(write(dir.path() + "/language", "pt-BR\n"));
+        QVERIFY(write(dir.path() + "/plasma-localerc", "[Translations]\nLANGUAGE=pt_BR:pt:en_US\n"));
         QVERIFY(write(dir.path() + "/pt.json", R"({"Save": "Guardar", "Open": "Abrir"})"));
         QVERIFY(write(dir.path() + "/pt-BR.json", R"({"Save": "Salvar"})"));
 
-        Translator translator(dir.path() + "/language", dir.path());
+        Translator translator(dir.path() + "/plasma-localerc", dir.path());
         QCOMPARE(translator.language(), QString("pt-BR"));
         QCOMPARE(translator.translate("Main", "Save"), QString("Salvar"));
         QCOMPARE(translator.translate("Main", "Open"), QString("Abrir"));
@@ -460,9 +530,9 @@ private slots:
     void translatorSeesAFirstPick() {
         QTemporaryDir dir;
         QVERIFY(write(dir.path() + "/da.json", R"({"Save": "Gem"})"));
-        Translator translator(dir.path() + "/omarchy/language", dir.path());
-        QVERIFY(QDir(dir.path()).mkpath("omarchy"));
-        QVERIFY(write(dir.path() + "/omarchy/language", "da\n"));
+        Translator translator(dir.path() + "/config/plasma-localerc", dir.path());
+        QVERIFY(QDir(dir.path()).mkpath("config"));
+        QVERIFY(write(dir.path() + "/config/plasma-localerc", "[Translations]\nLANGUAGE=da:en_US\n"));
         QTRY_COMPARE(translator.translate("Main", "Save"), QString("Gem"));
     }
 
@@ -547,7 +617,7 @@ private slots:
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");
         QCoreApplication::installTranslator(&translator);
-        Theme theme(dir.path());
+        Theme theme(dir.filePath("kdeglobals"));
         FakeFilePicker picker;
         Backend backend(dir.filePath("state.json"), &picker, false, dir.filePath("covers"));
 
@@ -578,12 +648,28 @@ private slots:
         QCOMPARE(openBtn->property("contentItem").value<QQuickItem *>()->property("color").value<QColor>(),
                  theme.accentForeground());
 
-        // Load a track and drive playback, speed, drawer, and help via keyboard.
+        // Load a music track and verify vinyl mode is active.
         const QString song = dir.filePath("midnight_groove.mp3");
         QVERIFY(write(song, "data"));
         backend.openPaths({song}, false);
         QVERIFY(!emptyState->isVisible());
+        QVERIFY(!backend.currentIsAudiobook());
+        QVERIFY(!window->property("audiobookMode").toBool());
         QVERIFY(!backend.playing());
+
+        // Load an audiobook (.m4b) and verify the UI switches to audiobook mode.
+        const QString book = dir.filePath("dune.m4b");
+        QVERIFY(write(book, "audio"));
+        backend.openPaths({book}, false);
+        QVERIFY(backend.currentIsAudiobook());
+        QVERIFY(window->property("audiobookMode").toBool());
+        auto *bookStage = item(window->contentItem(), "audiobookStage");
+        QVERIFY(bookStage);
+        QTRY_VERIFY(bookStage->property("opacity").toReal() > 0.9);
+
+        // Switch back to the music track for playback and keyboard checks.
+        backend.selectTrack(0, false);
+        QVERIFY(!window->property("audiobookMode").toBool());
 
         QTest::keyClick(window, Qt::Key_Space);
         QVERIFY(backend.playing());
@@ -609,6 +695,20 @@ private slots:
         QTRY_VERIFY(help->property("opened").toBool());
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!help->property("visible").toBool());
+
+        QVERIFY(window->findChild<QObject *>("menuBar"));
+        QVERIFY(item(window->contentItem(), "bookshelfDrawer"));
+        QTest::keyClick(window, Qt::Key_B);
+        QTRY_VERIFY(window->property("bookshelfOpen").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!window->property("bookshelfOpen").toBool());
+        QVERIFY(window->findChild<QObject *>("aboutDialog"));
+        auto *settings = window->findChild<QObject *>("settingsDialog");
+        QVERIFY(settings);
+        QTest::keyClick(window, Qt::Key_Comma, Qt::ControlModifier);
+        QTRY_VERIFY(settings->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!settings->property("visible").toBool());
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);

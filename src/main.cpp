@@ -1,13 +1,10 @@
 // spin — Play audiobooks and music with a spinning vinyl disc.
 
-#include <QGuiApplication>
+#include <QApplication>
 #include <QIcon>
-#include <QKeySequence>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
-#include <QQuickWindow>
-#include <QTimer>
 #include <QUrl>
 
 #include "backend.h"
@@ -15,8 +12,11 @@
 #include "translator.h"
 
 int main(int argc, char *argv[]) {
-    QGuiApplication app(argc, argv);
+    // QApplication is required by KDE's org.kde.desktop Quick Controls style
+    // (qqc2-desktop-style), matching Elisa and other KDE Plasma apps.
+    QApplication app(argc, argv);
     app.setApplicationName("spin");
+    app.setApplicationDisplayName("Spin");
     app.setApplicationVersion("0.1.0");
 
     // Matches the window to spin.desktop, so the compositor (Wayland app_id)
@@ -25,10 +25,13 @@ int main(int argc, char *argv[]) {
     app.setDesktopFileName("spin");
     app.setWindowIcon(QIcon::fromTheme("spin", QIcon(":/spin.svg")));
 
-    QQuickStyle::setStyle("Material");
+    // Prefer KDE's native desktop style (qqc2-desktop-style) unless overridden.
+    if (qEnvironmentVariableIsEmpty("QT_QUICK_CONTROLS_STYLE"))
+        QQuickStyle::setStyle("org.kde.desktop");
+    QQuickStyle::setFallbackStyle("Basic");
 
     // Installed before anything is translated, and every qsTr() binding is
-    // re-evaluated when the Omarchy language changes.
+    // re-evaluated when the KDE language changes.
     Translator translator;
     app.installTranslator(&translator);
 
@@ -51,38 +54,8 @@ int main(int argc, char *argv[]) {
     if (engine.rootObjects().isEmpty())
         return 1;
 
-    const bool looking = !qEnvironmentVariableIsEmpty("OMARCHY_LOOK_SCREENSHOT");
     if (!openArgs.isEmpty())
-        backend.openPaths(openArgs, !looking);
-
-    // `omarchy agent look app` runs the app offscreen with these set, to see
-    // the window without a display: size it to OMARCHY_LOOK_SIZE when given,
-    // press the keys in OMARCHY_LOOK_KEYS through the window's Shortcuts,
-    // save it once it has settled, and quit.
-    if (const QString shot = qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT"); !shot.isEmpty()) {
-        const QStringList size = qEnvironmentVariable("OMARCHY_LOOK_SIZE").split('x');
-        if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst()); window && size.size() == 2)
-            window->resize(size[0].toInt(), size[1].toInt());
-        const QStringList keys = qEnvironmentVariable("OMARCHY_LOOK_KEYS").split(' ', Qt::SkipEmptyParts);
-        for (int i = 0; i < keys.size(); ++i) {
-            QTimer::singleShot(800 + i * 300, &app, [&engine, key = QKeySequence(keys[i])] {
-                for (QObject *shortcut : engine.rootObjects().constFirst()->findChildren<QObject *>()) {
-                    if (qstrcmp(shortcut->metaObject()->className(), "QQuickShortcut") == 0
-                        && shortcut->property("enabled").toBool()
-                        && QKeySequence(shortcut->property("sequence").toString()) == key) {
-                        QMetaObject::invokeMethod(shortcut, "activated");
-                        break;
-                    }
-                }
-            });
-        }
-        const int delay = qEnvironmentVariableIsSet("OMARCHY_LOOK_DELAY_MS") ? qEnvironmentVariableIntValue("OMARCHY_LOOK_DELAY_MS") : 1500;
-        QTimer::singleShot(800 + keys.size() * 300 + delay, &app, [&engine, shot] {
-            if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst()))
-                window->grabWindow().save(shot);
-            QCoreApplication::quit();
-        });
-    }
+        backend.openPaths(openArgs, true);
 
     return app.exec();
 }

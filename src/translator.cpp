@@ -9,10 +9,38 @@
 #include <QJsonObject>
 #include <QLocale>
 #include <QRegularExpression>
+#include <QStandardPaths>
+
+namespace {
+
+QString defaultLanguageFile() {
+    const QString configDir = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
+    return (configDir.isEmpty() ? QDir::homePath() + "/.config" : configDir) + "/plasma-localerc";
+}
+
+QString normalizeLocaleCode(const QString &raw) {
+    QString code = raw.trimmed();
+    code = code.section('@', 0, 0);
+    code = code.section('.', 0, 0);
+    code.replace('_', '-');
+    if (code.isEmpty() || code.compare("C", Qt::CaseInsensitive) == 0
+        || code.compare("POSIX", Qt::CaseInsensitive) == 0) {
+        return {};
+    }
+    static const QRegularExpression valid("^[a-zA-Z]{2,3}(-[a-zA-Z]{2})?$");
+    if (!valid.match(code).hasMatch())
+        return {};
+    if (code.contains('-'))
+        return code.section('-', 0, 0).toLower() + "-" + code.section('-', 1, 1).toUpper();
+    return code.toLower();
+}
+
+} // namespace
 
 Translator::Translator(const QString &languageFile, const QString &catalogDirectory, QObject *parent)
     : QTranslator(parent),
-      m_languageFile(languageFile.isEmpty() ? QDir::homePath() + "/.config/omarchy/language" : languageFile),
+      m_languageFile(languageFile.isEmpty() ? defaultLanguageFile() : languageFile),
+      m_usingDefaultFile(languageFile.isEmpty()),
       m_catalogDirectory(catalogDirectory) {
     m_debounce.setSingleShot(true);
     m_debounce.setInterval(80);
@@ -40,18 +68,58 @@ Translator::~Translator() {
         QCoreApplication::removeTranslator(this);
 }
 
-// One registry code on the first line; anything else, or no file, is English.
+// Reads KDE's plasma-localerc ([Translations] LANGUAGE or [Formats] LANG) or a
+// plain single-line locale code; anything else, or no file, is English.
 QString Translator::readLanguage(const QString &path) {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly))
         return "en";
-    const QString code = QString::fromUtf8(file.readLine()).trimmed();
-    static const QRegularExpression valid("^[a-z]{2,3}(-[A-Za-z]{2})?$");
-    return valid.match(code).hasMatch() ? code : "en";
+
+    QString section;
+    bool sawSection = false;
+    QString translationsLang;
+    QString formatsLang;
+    QString plainCode;
+
+    while (!file.atEnd()) {
+        const QString line = QString::fromUtf8(file.readLine()).trimmed();
+        if (line.isEmpty() || line.startsWith('#') || line.startsWith(';'))
+            continue;
+        if (line.startsWith('[') && line.endsWith(']')) {
+            sawSection = true;
+            section = line.mid(1, line.size() - 2).trimmed();
+            continue;
+        }
+        const qsizetype eq = line.indexOf('=');
+        if (eq > 0) {
+            const QString key = line.left(eq).trimmed();
+            const QString value = line.mid(eq + 1).trimmed();
+            if (section == "Translations" && key == "LANGUAGE" && translationsLang.isEmpty()) {
+                for (const QString &candidate : value.split(':', Qt::SkipEmptyParts)) {
+                    const QString normalized = normalizeLocaleCode(candidate);
+                    if (!normalized.isEmpty()) {
+                        translationsLang = normalized;
+                        break;
+                    }
+                }
+            } else if (section == "Formats" && key == "LANG" && formatsLang.isEmpty()) {
+                formatsLang = normalizeLocaleCode(value);
+            }
+        } else if (!sawSection && plainCode.isEmpty()) {
+            plainCode = normalizeLocaleCode(line);
+        }
+    }
+
+    if (!translationsLang.isEmpty())
+        return translationsLang;
+    if (!formatsLang.isEmpty())
+        return formatsLang;
+    if (!plainCode.isEmpty())
+        return plainCode;
+    return "en";
 }
 
-// CLDR cardinal plural categories for whole counts, for Omarchy's languages
-// (the same rules as Omarchy's shell/Commons/Plural.js).
+// CLDR cardinal plural categories for whole counts.
 QString Translator::pluralCategory(const QString &language, long long count) {
     const long long n = count < 0 ? -count : count, n10 = n % 10, n100 = n % 100;
     const bool millions = n != 0 && n % 1000000 == 0;
@@ -84,17 +152,9 @@ QString Translator::pluralCategory(const QString &language, long long count) {
     return n == 1 ? "one" : "other";
 }
 
-// The locale Omarchy formats this language with, from its registry, so the
-// app's numbers and dates match the desktop's (Arabic there uses Western
-// digits); without Omarchy, Qt's own locale for the code.
+// Qt's locale for the language code so dates, numbers, and text direction
+// match the desktop settings.
 QLocale Translator::formatLocale(const QString &language) {
-    QFile registry(qEnvironmentVariable("OMARCHY_PATH") + "/default/i18n/locales.json");
-    if (registry.open(QIODevice::ReadOnly)) {
-        const QString name = QJsonDocument::fromJson(registry.readAll()).object()
-                                 .value(language).toObject().value("formatLocale").toString();
-        if (!name.isEmpty())
-            return QLocale(name);
-    }
     return QLocale(language);
 }
 
@@ -118,9 +178,9 @@ void Translator::reload() {
     if (!paths.isEmpty())
         m_watcher.removePaths(paths);
 
-    // omarchy-language replaces the file, which drops it from the watch, and a
-    // first pick creates it, and maybe its directory; watch the nearest
-    // existing directory too and re-arm every time.
+    // KDE replaces plasma-localerc atomically when Region & Language changes,
+    // which drops it from the watch; watch the nearest existing directory too
+    // and re-arm every time.
     QString directory = QFileInfo(m_languageFile).absolutePath();
     while (!QFileInfo::exists(directory) && directory != "/")
         directory = QFileInfo(directory).absolutePath();
@@ -129,7 +189,15 @@ void Translator::reload() {
         m_watcher.addPath(m_languageFile);
 
     // Catalogs are compiled in, so only a different language needs a reload.
-    const QString language = readLanguage(m_languageFile);
+    QString language;
+    if (QFileInfo::exists(m_languageFile)) {
+        language = readLanguage(m_languageFile);
+    } else if (m_usingDefaultFile) {
+        const QString sys = normalizeLocaleCode(QLocale::system().name());
+        language = sys.isEmpty() ? QStringLiteral("en") : sys;
+    } else {
+        language = QStringLiteral("en");
+    }
     if (language == this->language())
         return;
 

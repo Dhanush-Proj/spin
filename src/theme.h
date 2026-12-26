@@ -3,14 +3,11 @@
 #include <QColor>
 #include <QFileSystemWatcher>
 #include <QHash>
-#include <QLocalSocket>
 #include <QObject>
-#include <QProcess>
 #include <QTimer>
 #include <QVariantMap>
 
-// Follows the Omarchy theme live: its whole palette, whether it is light or
-// dark, and Hyprland's window rounding as radius.
+// Follows the KDE Plasma color scheme and accent color live from kdeglobals.
 class Theme : public QObject {
     Q_OBJECT
     Q_PROPERTY(QColor accent READ accent NOTIFY changed)
@@ -22,9 +19,8 @@ class Theme : public QObject {
     Q_PROPERTY(int radius READ radius NOTIFY changed)
 
 public:
-    // Tests pass a temp directory, a fake hyprctl, and their own event socket.
-    explicit Theme(const QString &currentDirectory = {}, QObject *parent = nullptr, const QString &hyprctl = {},
-                   const QString &hyprlandEvents = {});
+    // Tests pass a temp kdeglobals path to stay isolated from the desktop session.
+    explicit Theme(const QString &kdeglobalsPath = {}, QObject *parent = nullptr);
     ~Theme() override;
 
     QColor accent() const { return color("accent"); }
@@ -44,21 +40,18 @@ public:
 signals:
     void changed();
 
+private slots:
+    void onDesktopSettingChanged();
+
 private:
     QColor color(const QString &key) const;
     void reload();
-    void refreshRounding();
 
-    QString m_directory;
+    QString m_configFile;
+    bool m_usingDefaultConfig = false;
     QHash<QString, QColor> m_colors;
     bool m_light = false;
+    int m_radius = 4;
     QFileSystemWatcher m_watcher;
     QTimer m_debounce;
-    QString m_hyprctl;
-    int m_radius = 0;
-    bool m_roundingAgain = false;
-    QProcess m_roundingProcess;
-    QTimer m_roundingTimeout;
-    QLocalSocket m_events;
-    QTimer m_reconnect;
 };

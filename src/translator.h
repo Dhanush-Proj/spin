@@ -8,12 +8,12 @@
 #include <QTimer>
 #include <QTranslator>
 
-// Follows the language picked under Omarchy's Setup > Region > Language. Catalogs are
-// flat JSON objects from English source text to translation, one per Omarchy
-// language code (i18n/da.json, i18n/pt-BR.json), so QML keeps plain
-// qsTr("Save") and C++ keeps tr("Save"). A counted string,
-// qsTr("%n clips", "", count), maps to an object of plural forms keyed by
-// CLDR category ({"one": "%n klip", "other": "%n klip"}).
+// Follows the language picked in KDE Plasma's Region & Language settings
+// (~/.config/plasma-localerc). Catalogs are flat JSON objects from English
+// source text to translation, one per language code (i18n/da.json,
+// i18n/pt-BR.json), so QML keeps plain qsTr("Save") and C++ keeps tr("Save").
+// A counted string, qsTr("%n clips", "", count), maps to an object of plural
+// forms keyed by CLDR category ({"one": "%n klip", "other": "%n klip"}).
 class Translator : public QTranslator {
     Q_OBJECT
     Q_PROPERTY(QString language READ language NOTIFY changed)
@@ -39,6 +39,7 @@ private:
     void reload();
 
     QString m_languageFile;
+    bool m_usingDefaultFile = false;
     QString m_catalogDirectory;
     // A translation, and the language whose catalog it came from, so a
     // counted string falling back to English takes English plural rules.

@@ -1,9 +1,29 @@
-MIT License
+GNU Lesser General Public License v3.0 or later (LGPL-3.0-or-later)
 
 Copyright (c) 2026 Dhanush-Proj
 
-Starter files from the Omarchy app templates (Omacut, Monologue, and the other
-Omarchy apps), Copyright (c) David Heinemeier Hansson, under the same license.
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU Lesser General Public License as published by the Free
+Software Foundation, either version 3 of the License, or (at your option) any
+later version.
+
+This program is distributed in the hope that it will be useful, but WITHOUT
+ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+FOR A PARTICULAR PURPOSE. See the GNU Lesser General Public License for more
+details.
+
+You should have received a copy of the GNU Lesser General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+SPDX-License-Identifier: LGPL-3.0-or-later
+
+---
+
+Third-Party Attribution (Upstream Starter Templates):
+
+Starter files derived from the Omarchy app templates (Omacut, Monologue, and
+other Omarchy apps), Copyright (c) David Heinemeier Hansson, originally
+licensed under the MIT License:
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

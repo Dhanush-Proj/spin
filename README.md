@@ -2,7 +2,7 @@
 
 ![Spin playing an audiobook with a spinning vinyl disc](docs/screenshot.png)
 
-A minimal desktop player for audiobooks and music with a spinning vinyl disc in the center. Built with C++ and Qt Quick for Omarchy, following the desktop theme, window rounding, and language live.
+A minimal desktop player for audiobooks and music with a spinning vinyl disc in the center. Built with C++ and Qt Quick for KDE Plasma, following the desktop color scheme, accent color, Breeze style, and language live.
 
 ## Features
 
@@ -11,7 +11,7 @@ A minimal desktop player for audiobooks and music with a spinning vinyl disc in 
 - **Audiobook essentials** — automatic position resume per file, embedded chapter parsing and jumping, variable playback speed (`0.5×`–`3×`), and a sleep timer (`15m`, `30m`, `45m`, `60m`).
 - **Drag & drop + native file chooser** — open files or whole folders (sorted naturally) via xdg-desktop-portal or by dropping them onto the window, or pass paths on the command line (`spin book.m4b`).
 - **Instant startup** — `QMediaPlayer` is created lazily on the first track load, and metadata/cover extraction runs asynchronously via `ffprobe` and `ffmpeg`.
-- **Theme & language live** — follows Omarchy's light/dark palette, accent contrast, Hyprland rounding, and language (English, Danish, Arabic RTL included).
+- **Theme & language live** — follows KDE Plasma's `kdeglobals` light/dark palette and accent color (with live D-Bus and file-watch updates), uses the Breeze Qt Quick Controls style, and follows `plasma-localerc` language settings (English, Danish, Arabic RTL included).
 
 ## Keyboard shortcuts
 
@@ -34,6 +34,8 @@ A minimal desktop player for audiobooks and music with a spinning vinyl disc in 
 | `Escape` | Close drawer or shortcuts overlay |
 
 ## Building & testing
+
+Requires Qt 6 (`Core`, `Gui`, `Widgets`, `Network`, `Qml`, `Quick`, `QuickControls2`, `DBus`, `Multimedia`, `Svg`, `Test`), CMake, and `ffmpeg`/`ffprobe`. `qqc2-desktop-style` is recommended at runtime for the native KDE Plasma look (`QT_QUICK_CONTROLS_STYLE` overrides it).
 
 ```bash
 ./bin/build
